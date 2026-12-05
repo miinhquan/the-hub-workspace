@@ -43,3 +43,42 @@ export async function recordPayment(owner:string,data:Record<string,any>){
  db.prepare(`INSERT INTO events(id,owner,record_id,event,detail,actor,at) SELECT ?,owner,?,'payment_recorded',?,?,? FROM records WHERE id=? AND owner=?`).bind(crypto.randomUUID(),data.bookingId,data.type+' '+data.amount+' '+data.currency+' · '+data.method,owner,at,id,owner)]);
  if(!result[0].meta.changes)throw new Error('Payment balance or booking currency changed. Refresh and try again.');
 }
+
+export async function recordManualSale(owner:string,id:string,data:Record<string,any>,actor:string){
+ const db=database(),at=new Date().toISOString(),mutation=crypto.randomUUID();
+ // A delayed retry of the original sale must not recreate it after deletion.
+ await db.batch([
+  db.prepare(`INSERT INTO records(id,owner,kind,data,status,last_activity,created_at,updated_at,mutation)
+   SELECT ?,?,'transactions',?,'Paid',?,?,?,?
+   WHERE NOT EXISTS(SELECT 1 FROM events WHERE owner=? AND record_id=? AND event='finance_record_deleted')
+   ON CONFLICT(id) DO NOTHING`)
+   .bind(id,owner,JSON.stringify(data),at,at,at,mutation,owner,id),
+  db.prepare(`INSERT INTO events(id,owner,record_id,event,detail,actor,at)
+   SELECT ?,owner,id,'manual_sale',?,?,? FROM records WHERE id=? AND owner=? AND mutation=?`)
+   .bind(crypto.randomUUID(),'Manual sale · '+data.customerName+' · '+data.amount+' '+data.currency,actor,at,id,owner,mutation)
+ ]);
+}
+
+export async function deleteFinanceRecord(owner:string,record:RecordItem,actor:string,booking?:RecordItem){
+ const db=database(),eventId=crypto.randomUUID(),at=new Date().toISOString();
+ const {id,kind,version,createdAt,data}=record;
+ const type=kind==='expenses'?'Expense':data.type||'Sale';
+ const description=data.name||data.customerName||booking?.data.customerName;
+ const detail=[description,type,data.amount+' '+data.currency,data.method,data.date,id].filter(Boolean).join(' · ');
+ // Match the confirmed row (monthly utilities can reuse an ID). Check the
+ // remaining booking balance inside the same transaction as the delete.
+ const checkBalance=kind==='payments'&&data.type!=='Refund';
+ const balanceClause=checkBalance?` AND (${netPaidSql} AND id<>?) >= 0`:'';
+ const balanceArgs=checkBalance?[owner,data.bookingId||'',id]:[];
+ const results=await db.batch([
+  db.prepare(`INSERT INTO events(id,owner,record_id,event,detail,actor,at)
+   SELECT ?,owner,?,'finance_record_deleted',?,?,? FROM records
+   WHERE owner=? AND id=? AND kind=? AND version=? AND created_at=?`+balanceClause)
+   .bind(eventId,booking?.id||id,detail,actor,at,owner,id,kind,version,createdAt,...balanceArgs),
+  db.prepare(`DELETE FROM records WHERE owner=? AND id=?
+   AND EXISTS(SELECT 1 FROM events WHERE id=? AND owner=?)`).bind(owner,id,eventId,owner)
+ ]);
+ if(!results[1].meta.changes)throw new Error(checkBalance
+  ?'Payment changed or remaining payments would be below refunds. Refresh Finance and check the refunds.'
+  :'This entry changed. Refresh Finance and try again.');
+}

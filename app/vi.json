@@ -450,5 +450,14 @@
   "pending inquiries will move to Archived. You can restore them from Inquiries.": "yêu cầu đang chờ sẽ chuyển vào Đã lưu trữ. Bạn có thể khôi phục tại mục Yêu cầu.",
   "Confirm clear pending": "Xác nhận xóa yêu cầu chờ",
   "Changed inquiries were kept. Review the remaining pending list.": "Các yêu cầu vừa thay đổi được giữ lại. Kiểm tra danh sách chờ còn lại.",
-  "Pending inquiries cleared.": "Đã dọn các yêu cầu đang chờ."
+  "Pending inquiries cleared.": "Đã dọn các yêu cầu đang chờ.",
+  "Delete": "Xóa",
+  "Action": "Thao tác",
+  "Permanently delete this Finance record?": "Xóa vĩnh viễn giao dịch này khỏi sổ thu chi?",
+  "This cannot be undone. The deletion will appear in Activity Log.": "Thao tác này không thể hoàn tác. Lần xóa sẽ được ghi vào Nhật ký hoạt động.",
+  "Finance record deleted": "Đã xóa giao dịch tài chính",
+  "Select a Finance ledger entry.": "Hãy chọn một giao dịch trong sổ thu chi.",
+  "This entry changed. Refresh Finance and try again.": "Giao dịch đã thay đổi. Hãy tải lại mục Tài chính và thử lại.",
+  "Payment changed or remaining payments would be below refunds. Refresh Finance and check the refunds.": "Khoản thu đã thay đổi hoặc sau khi xóa, tổng tiền thu sẽ thấp hơn tổng tiền đã hoàn. Hãy tải lại mục Tài chính và kiểm tra các khoản hoàn.",
+  "Record not found": "Không tìm thấy bản ghi."
 }

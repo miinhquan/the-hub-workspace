@@ -173,5 +173,77 @@ assert.equal(unrelatedCount(),otherEvents);
 assert.equal((await post({action:'note',id:sale.id,note:'Corrected note'})).status,200);
 assert.equal((await activitySnapshot()).events.find(e=>e.record_id===sale.id).detail,'Corrected note');
 assert.equal((await post({action:'clearActivity',id:other.id,through:head})).status,400);
-loggedIn=false;assert.equal((await getWorkspace()).status,401);assert.equal((await clearSale()).status,401);assert.equal((await post({action:'save',kind:'inquiries',data:{customerName:'Unauthorised'}})).status,401);
+// Exercise permanent deletion through the same endpoint as the Finance row action.
+const removeEntry=({id,version,createdAt})=>post({action:'deleteFinanceRecord',id,version,createdAt});
+const createSale={action:'quickSale',idempotencyKey:crypto.randomUUID(),data:{
+ customerName:'QA manual sale',service:'Laundry',amount:55000,currency:'VND',method:'Cash'
+}};
+const {id:saleId}=await (await post(createSale)).json();
+const financeSale=await store.one(owner,saleId);
+const saleHistory=()=>sql.prepare('SELECT event,detail,actor FROM events WHERE owner=? AND record_id=? ORDER BY rowid').all(owner,saleId);
+assert.equal((await post(createSale)).status,200);
+assert.equal(saleHistory().length,1);
+assert.equal((await removeEntry({...financeSale,version:0})).status,400);
+assert.equal((await removeEntry({...financeSale,createdAt:'stale'})).status,400);
+assert.equal((await removeEntry(b)).status,400);
+const supplier=store.insert(owner,'expenses',{category:'Operator cost',amount:50000,currency:'VND',date},'');
+await supplier.statement.run();
+assert.equal((await removeEntry(await store.one(owner,supplier.id))).status,400);
+const foreignSale=store.insert('another-owner','transactions',createSale.data,'Paid');
+await foreignSale.statement.run();
+assert.equal((await removeEntry(await store.one('another-owner',foreignSale.id))).status,400);
+
+// Neither half of the delete may commit if its paired operation fails.
+sql.exec(`CREATE TEMP TRIGGER simulate_failure BEFORE DELETE ON records
+ WHEN OLD.kind='transactions' BEGIN SELECT RAISE(ABORT,'simulated failure'); END;`);
+assert.equal((await removeEntry(financeSale)).status,400);
+assert.ok(await store.one(owner,saleId));
+assert.equal(saleHistory().length,1);
+sql.exec('DROP TRIGGER simulate_failure');
+const ledger=async()=>finance.monthlyLedger(await all(),month,'VND');
+assert.ok((await ledger()).some(r=>r.id===saleId));
+assert.equal((await removeEntry(financeSale)).status,200);
+assert.equal((await removeEntry(financeSale)).status,400);
+assert.equal((await post(createSale)).status,200);
+const snapshotAfterDelete=await activitySnapshot();
+assert.ok(!snapshotAfterDelete.records.some(r=>r.id===saleId));
+assert.ok(!(await ledger()).some(r=>r.id===saleId));
+assert.deepEqual(saleHistory().map(e=>e.event),['manual_sale','finance_record_deleted']);
+const deletedEvent=snapshotAfterDelete.events.find(e=>e.record_id===saleId&&e.event==='finance_record_deleted');
+assert.equal(deletedEvent.actor,'QA');
+assert.ok(deletedEvent.detail.includes('QA manual sale')&&deletedEvent.detail.includes('55000 VND'));
+
+const adjustment=await addBooking('QA correction',100);
+await pay(adjustment.id,100);
+await pay(adjustment.id,60,'Refund');
+const adjustments=(await all()).filter(r=>r.kind==='payments'&&r.data.bookingId===adjustment.id);
+const receipt=adjustments.find(r=>r.data.type==='Payment'),refund=adjustments.find(r=>r.data.type==='Refund');
+assert.equal((await removeEntry(receipt)).status,400);
+assert.equal(domain.paymentSummary(adjustment,await all()).paid,40);
+assert.equal((await removeEntry(refund)).status,200);
+assert.equal(domain.paymentSummary(adjustment,await all()).paid,100);
+assert.equal((await removeEntry(receipt)).status,200);
+assert.equal(domain.paymentSummary(adjustment,await all()).balance,100);
+const bookingEvents=(await activitySnapshot()).events.filter(e=>e.record_id===adjustment.id);
+assert.equal(bookingEvents.filter(e=>e.event==='payment_recorded').length,2);
+assert.equal(bookingEvents.filter(e=>e.event==='finance_record_deleted').length,2);
+assert.ok(bookingEvents.some(e=>e.detail.includes(refund.id)&&e.detail.includes('Refund')));
+
+const utilities={action:'monthlyExpenses',month,electricity:100,water:200};
+assert.equal((await post(utilities)).status,200);
+const waterId='utility-'+month+'-Water';
+// Old tabs may hold a previous incarnation of this deterministic utility ID.
+sql.prepare('UPDATE records SET created_at=? WHERE id=?').run('2026-01-01T00:00:00.000Z',waterId);
+const water=await store.one(owner,waterId);
+assert.ok(finance.expenseGate(await all(),month).ready);
+assert.equal((await removeEntry(water)).status,200);
+assert.deepEqual(finance.expenseGate(await all(),month).missing,['Water']);
+assert.equal((await post(utilities)).status,200);
+assert.equal((await removeEntry(water)).status,400);
+assert.ok(finance.expenseGate(await all(),month).ready);
+
+loggedIn=false;
+assert.equal((await removeEntry(await store.one(owner,water.id))).status,401);
+console.log('PASS: permanent Finance deletion, durable add/delete history, atomic rollback, stale/repeated requests, owner scope, booking balances and utility review.');
+assert.equal((await getWorkspace()).status,401);assert.equal((await clearSale()).status,401);assert.equal((await post({action:'save',kind:'inquiries',data:{customerName:'Unauthorised'}})).status,401);
 console.log('PASS: booking workflow, unpaid filters, cancellation and exact refunds, audit history, stale/repeat protection, report totals and authenticated access. Isolated DB; no live account changes.');

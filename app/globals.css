@@ -68,3 +68,7 @@ html[data-theme="dark"] button.pending-clear{color:#ffb4bc;border-color:#ad5e6b}
 @media(max-width:680px){.wa-person-meta{max-width:64px}.queue-tile>header{flex-wrap:wrap}.chart-controls strong{font-size:17px}}
 
 .record-context-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:7px}.record-context-actions svg{flex:none}
+
+.finance-delete{color:#ae2828;white-space:nowrap}
+html[data-theme="dark"] .finance-delete{color:#ffaaaa}
+.activity-row{overflow-wrap:anywhere}

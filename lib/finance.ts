@@ -1,6 +1,7 @@
 import type {RecordItem} from './domain';
 export const hanoiDate=(at=new Date())=>at.toLocaleDateString('en-CA',{timeZone:'Asia/Ho_Chi_Minh'});
 export const isOperatingExpense=(r:RecordItem)=>r.kind==='expenses'&&!['Operator cost','Operator payment','Agent cost'].includes(r.data.category);
+export const isLedgerRecord=(r:RecordItem)=>r.kind==='payments'||r.kind==='transactions'||isOperatingExpense(r);
 export function expenseGate(all:RecordItem[],month:string){
  const categories=['Electricity','Water'];
  const utilities=all.filter(r=>r.kind==='expenses'&&categories.includes(r.data.category)&&String(r.data.date||'').startsWith(month));
@@ -9,7 +10,7 @@ export function expenseGate(all:RecordItem[],month:string){
  if(!reviewed||utilities.some(r=>r.updatedAt>reviewed))missing.push('Submit monthly expense review');
  return {ready:missing.length===0,missing};
 }
-export function monthlyLedger(all:RecordItem[],month:string,currency:string){return all.filter(r=>['payments','transactions'].includes(r.kind)||isOperatingExpense(r)).filter(r=>String(r.data.date||'').startsWith(month)&&r.data.currency===currency);}
+export function monthlyLedger(all:RecordItem[],month:string,currency:string){return all.filter(isLedgerRecord).filter(r=>String(r.data.date||'').startsWith(month)&&r.data.currency===currency);}
 export function chartSeries(all:RecordItem[],range:string,currency:string,now=Date.now()){
  if(range==='1m'){
   const month=hanoiDate(new Date(now)).slice(0,7);
