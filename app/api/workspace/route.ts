@@ -1,7 +1,7 @@
 import {serviceDetails} from '@/lib/service-details';
 import {ticketOutcome} from '@/lib/tickets';
-import {expenseGate} from '@/lib/finance';
-import {cancelBooking,operatorOutcome,recordPayment} from '@/lib/transactions';
+import {isLedgerRecord} from '@/lib/finance';
+import {cancelBooking,deleteFinanceRecord,operatorOutcome,recordManualSale,recordPayment} from '@/lib/transactions';
 import {env} from 'cloudflare:workers';
 import {owner,sameOrigin} from '@/lib/access';
 import {allRecords,one,insert,update,database,event,archiveStale,archivePending} from '@/lib/store';
@@ -16,7 +16,7 @@ export async function GET(req:Request){
   if(!scheduled)await archiveStale(u.userId);
   const [records,{results:events},{results:heads}]=await Promise.all([
    allRecords(u.userId),
-   database().prepare('SELECT * FROM events WHERE owner=? ORDER BY at DESC LIMIT 1500').bind(u.userId).all(),
+   database().prepare('SELECT * FROM events WHERE owner=? ORDER BY at DESC, rowid DESC LIMIT 1500').bind(u.userId).all(),
    // SQLite returns the id from the row supplying MAX(rowid) in each group.
    database().prepare('SELECT record_id, id, MAX(rowid) FROM events WHERE owner=? GROUP BY record_id').bind(u.userId).all<{record_id:string,id:string}>()
   ]);
@@ -34,7 +34,10 @@ export async function POST(req:Request){try{const u=await owner();sameOrigin(req
  }
  if(action==='quickSale'){
  const d=clean(body.data);if(!String(d.customerName||'').trim())throw new Error('Customer name is required');if(!['Laundry','Tour','Bus ticket','Train ticket','SIM / eSIM','Other'].includes(d.service)||!['Cash','Online'].includes(d.method)||!['VND','USD'].includes(d.currency)||!Number.isFinite(Number(d.amount))||Number(d.amount)<=0)throw new Error('Choose service, positive amount, currency and Cash or Online');if(!/^[a-f0-9-]{36}$/.test(body.idempotencyKey||''))throw new Error('Invalid request key');
- const id='sale-'+body.idempotencyKey;if(all.some(r=>r.id===id))return json({ok:true,id});d.date=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Ho_Chi_Minh'});d.source='manual';const x=insert(u.userId,'transactions',d,'Paid',id);await database().batch([x.statement,event(u.userId,id,'manual_sale','Manual sale · '+d.customerName+' · '+d.amount+' '+d.currency)]);return json({ok:true,id});
+ const id='sale-'+body.idempotencyKey;
+ d.date=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Ho_Chi_Minh'});d.source='manual';
+ await recordManualSale(u.userId,id,d,u.displayName);
+ return json({ok:true,id});
  }
  if(action==='monthlyExpenses'){
  const month=String(body.month||'');if(!/^\d{4}-\d{2}$/.test(month))throw new Error('Choose month');const at=new Date().toISOString();const statements=[];
@@ -55,6 +58,13 @@ export async function POST(req:Request){try{const u=await owner();sameOrigin(req
  if(kind==='payments'){await recordPayment(u.userId,d);return json({ok:true});} if(kind==='settings'&&d.reviewedMonths){for(const month of Object.keys(d.reviewedMonths))if(d.reviewedMonths[month]!==existing?.data.reviewedMonths?.[month])throw new Error('Use monthly expense submission');} if(existing&&JSON.stringify(Object.entries(existing.data).sort(([a],[b])=>a.localeCompare(b)))===JSON.stringify(Object.entries(d).sort(([a],[b])=>a.localeCompare(b)))&&existing.status===status)return json({ok:true}); if(existing)await update(u.userId,existing,d,status,'details_updated','Record details updated');else{const x=insert(u.userId,kind,d,status);await database().batch([x.statement,event(u.userId,x.id,'created','Created '+kind+' record')]);}return json({ok:true});
  }
  const r=await one(u.userId,body.id);
+ if(action==='deleteFinanceRecord'){
+  if(!isLedgerRecord(r))throw new Error('Select a Finance ledger entry.');
+  if(body.version!==r.version||body.createdAt!==r.createdAt)throw new Error('This entry changed. Refresh Finance and try again.');
+  const booking=r.kind==='payments'?all.find(item=>item.kind==='bookings'&&item.id===r.data.bookingId):undefined;
+  await deleteFinanceRecord(u.userId,r,u.displayName,booking);
+  return json({ok:true});
+ }
  if(action==='clearActivity'){
   if(typeof body.through!=='string'||!body.through)throw new Error('Select a valid activity');
   // Bound the clear to the confirmed snapshot. A repeated request or a new note is safe.
