@@ -14,11 +14,14 @@ export async function GET(req:Request){
   const u=await owner(req);
   const scheduled=env.HUB_ARCHIVE_ON_SCHEDULE==='true';
   if(!scheduled)await archiveStale(u.userId);
-  const [records,{results:events}]=await Promise.all([
+  const [records,{results:events},{results:heads}]=await Promise.all([
    allRecords(u.userId),
-   database().prepare('SELECT * FROM events WHERE owner=? ORDER BY at DESC LIMIT 1500').bind(u.userId).all()
+   database().prepare('SELECT * FROM events WHERE owner=? ORDER BY at DESC LIMIT 1500').bind(u.userId).all(),
+   // SQLite returns the id from the row supplying MAX(rowid) in each group.
+   database().prepare('SELECT record_id, id, MAX(rowid) FROM events WHERE owner=? GROUP BY record_id').bind(u.userId).all<{record_id:string,id:string}>()
   ]);
-  return json({records,events,user:{name:u.displayName,email:u.email,role:u.role,provider:'provider' in u?u.provider:'local'},archiveMode:scheduled?'scheduled':'on_access',integrations:{whatsappConfigured:!!((env as any).META_APP_SECRET||(env as any).WHATSAPP_APP_SECRET)&&!!(env as any).WHATSAPP_PHONE_NUMBER_ID}});
+  const activityHeads=Object.fromEntries(heads.map(row=>[row.record_id,row.id]));
+  return json({records,events,activityHeads,user:{name:u.displayName,email:u.email,role:u.role,provider:'provider' in u?u.provider:'local'},archiveMode:scheduled?'scheduled':'on_access',integrations:{whatsappConfigured:!!((env as any).META_APP_SECRET||(env as any).WHATSAPP_APP_SECRET)&&!!(env as any).WHATSAPP_PHONE_NUMBER_ID}});
  }catch(e){return error(e);}
 }
 function clean(data:any){if(!data||typeof data!=='object'||Array.isArray(data)||JSON.stringify(data).length>300000)throw new Error('Invalid record');for(const [k,v] of Object.entries(data)){if(['__proto__','prototype','constructor'].includes(k))throw new Error('Invalid field');if(typeof v==='string'&&v.length>12000)throw new Error('Text is too long');}return data;}
@@ -52,6 +55,14 @@ export async function POST(req:Request){try{const u=await owner();sameOrigin(req
  if(kind==='payments'){await recordPayment(u.userId,d);return json({ok:true});} if(kind==='settings'&&d.reviewedMonths){for(const month of Object.keys(d.reviewedMonths))if(d.reviewedMonths[month]!==existing?.data.reviewedMonths?.[month])throw new Error('Use monthly expense submission');} if(existing&&JSON.stringify(Object.entries(existing.data).sort(([a],[b])=>a.localeCompare(b)))===JSON.stringify(Object.entries(d).sort(([a],[b])=>a.localeCompare(b)))&&existing.status===status)return json({ok:true}); if(existing)await update(u.userId,existing,d,status,'details_updated','Record details updated');else{const x=insert(u.userId,kind,d,status);await database().batch([x.statement,event(u.userId,x.id,'created','Created '+kind+' record')]);}return json({ok:true});
  }
  const r=await one(u.userId,body.id);
+ if(action==='clearActivity'){
+  if(typeof body.through!=='string'||!body.through)throw new Error('Select a valid activity');
+  // Bound the clear to the confirmed snapshot. A repeated request or a new note is safe.
+  const result=await database().prepare(`DELETE FROM events WHERE owner=? AND record_id=? AND rowid<=(
+   SELECT rowid FROM events WHERE owner=? AND record_id=? AND id=?
+  )`).bind(u.userId,r.id,u.userId,r.id,body.through).run();
+  return json({ok:true,cleared:result.meta.changes});
+ }
  if(action==='ticketOutcome'){if(body.version!==r.version)throw new Error('Inquiry changed; refresh');if(!['Booked','No Slot','Cancelled'].includes(body.status))throw new Error('Invalid outcome');const data=clean(body.data);Object.assign(data,serviceDetails(data,all));if(body.status==='Booked'&&(!String(body.reference||'').trim()||!String(data.customerName||'').trim()))throw new Error('Record operator confirmation and customer name');if(data.travellers!=null&&(!Number.isInteger(Number(data.travellers))||Number(data.travellers)<1))throw new Error('Invalid passenger count');const bookingId=await ticketOutcome(u.userId,r,data,body.status,String(body.reference||''));return json({ok:true,bookingId});}
  else if(action==='readNotification'){if(r.kind!=='notifications')throw new Error('Not a notification');await update(u.userId,r,r.data,'Read','notification_read','Notification marked read',undefined,false);}
  else if(action==='note'){const note=String(body.note||'').trim();if(!note||note.length>5000)throw new Error('Enter a note (maximum 5000 characters)');if(r.archivedAt||r.status==='Converted')throw new Error('Restore the inquiry before adding activity');await update(u.userId,r,r.data,r.status,'note_added',note);}
