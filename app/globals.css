@@ -66,3 +66,5 @@ html[data-theme="dark"] button.pending-clear{color:#ffb4bc;border-color:#ad5e6b}
 .queue-notice,.analytics-period{margin:0;padding:10px 16px;font-size:12px;color:var(--muted)}
 .chart-controls>div{flex-wrap:wrap}
 @media(max-width:680px){.wa-person-meta{max-width:64px}.queue-tile>header{flex-wrap:wrap}.chart-controls strong{font-size:17px}}
+
+.record-context-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:7px}.record-context-actions svg{flex:none}
