@@ -247,3 +247,80 @@ assert.equal((await removeEntry(await store.one(owner,water.id))).status,401);
 console.log('PASS: permanent Finance deletion, durable add/delete history, atomic rollback, stale/repeated requests, owner scope, booking balances and utility review.');
 assert.equal((await getWorkspace()).status,401);assert.equal((await clearSale()).status,401);assert.equal((await post({action:'save',kind:'inquiries',data:{customerName:'Unauthorised'}})).status,401);
 console.log('PASS: booking workflow, unpaid filters, cancellation and exact refunds, audit history, stale/repeat protection, report totals and authenticated access. Isolated DB; no live account changes.');
+
+// Scheduled production path. Count actual SQL statements for an unchanged poll.
+loggedIn=true;
+env.HUB_ARCHIVE_ON_SCHEDULE='true';
+const syncGet=(view,revision)=>api.GET(new Request('https://test.local/api/workspace?view='+view,{
+ headers:revision?{'X-Workspace-Revision':revision}:{}
+}));
+const readSync=async()=>await (await syncGet('sync')).json();
+const initial=await readSync();
+assert.ok(initial.revision);
+const statements=[];
+const prepare=d1.prepare;
+d1.prepare=text=>{statements.push(text);return prepare(text);};
+for(const mode of ['sync','alerts']){
+ const unchanged=await syncGet(mode,initial.revision);
+ assert.equal(unchanged.status,204);
+ assert.equal(await unchanged.text(),'');
+}
+d1.prepare=prepare;
+assert.equal(statements.length,2);
+for(const stmt of statements)assert.match(stmt,/^SELECT revision FROM workspace_sync WHERE owner=\?$/);
+await store.event('separate','other','note','private').run();
+assert.equal((await syncGet('sync',initial.revision)).status,204);
+sql.exec('BEGIN');
+await store.event(owner,'discard','note','rolled back').run();
+sql.exec('ROLLBACK');
+assert.equal((await syncGet('sync',initial.revision)).status,204);
+const alert=store.insert(owner,'notifications',{name:'Test alert',privateDetail:'redacted'},'New');
+await alert.statement.run();
+const alerts=await (await syncGet('alerts',initial.revision)).json();
+assert.ok(!alerts.records&&!alerts.events);
+assert.deepEqual(alerts.alerts.find(a=>a.id===alert.id),{id:alert.id,status:'New',name:'Test alert'});
+assert.notEqual(initial.revision,alerts.revision);
+assert.equal((await syncGet('sync',initial.revision)).status,200);
+sql.prepare("UPDATE records SET status='Read' WHERE id=?").run(alert.id);
+const marked=await readSync();
+assert.notEqual(marked.revision,alerts.revision);
+sql.prepare("DELETE FROM records WHERE id=?").run(alert.id);
+const noAlert=await readSync();
+assert.notEqual(noAlert.revision,marked.revision);
+
+const idForPage='qa-activity',sameTime='2099-01-01T00:00:00Z';
+for(let i=0;i<121;i++)await store.event(owner,idForPage,'note','item '+i,owner,sameTime).run();
+await store.event('separate',idForPage,'note','private','separate',sameTime).run();
+await store.event(owner,idForPage,'note','backdated',owner,'2000-01-01T00:00:00Z').run();
+const paged=await readSync();
+assert.notEqual(noAlert.revision,paged.revision);
+assert.equal(paged.events.length,50);
+assert.equal(paged.events[0].detail,'item 120');
+assert.ok(paged.next&&!paged.activityHeads);
+const timelineView='history&record='+idForPage;
+const firstPage=await (await syncGet(timelineView,paged.revision)).json();
+const allPages=async(view,page)=>{
+ const rows=[...page.events];
+ while(page.next){
+  assert.equal(page.events.length,50);
+  page=await (await syncGet(view+'&before='+encodeURIComponent(page.next),paged.revision)).json();
+  rows.push(...page.events);
+ }
+ return rows;
+};
+const timeline=await allPages(timelineView,firstPage);
+assert.equal(timeline.length,122);
+assert.equal(timeline.at(-1).id,firstPage.head);
+assert.equal(timeline.at(-1).detail,'backdated');
+const complete=await allPages('history',paged);
+assert.deepEqual(complete.map(e=>e.id),sql.prepare('SELECT id FROM events WHERE owner=? ORDER BY at DESC,rowid DESC').all(owner).map(e=>e.id));
+assert.deepEqual(complete.filter(e=>e.record_id===idForPage),timeline);
+sql.prepare("UPDATE events SET detail='edited' WHERE id=?").run(firstPage.head);
+const edited=await readSync();
+assert.notEqual(edited.revision,paged.revision);
+assert.equal((await syncGet(timelineView,paged.revision)).status,409);
+sql.prepare('DELETE FROM events WHERE id=?').run(firstPage.head);
+assert.equal((await syncGet('sync',edited.revision)).status,200);
+loggedIn=false;
+for(const mode of ['history','sync','alerts'])assert.equal((await syncGet(mode,edited.revision)).status,401);
+console.log('PASS: one revision lookup per idle refresh, isolated alerts, rollback, scoped invalidation, stable pagination, full export, ordered clear boundary and stale cursors.');

@@ -9,19 +9,64 @@ import {kinds,inquiryStatuses,paymentSummary} from '@/lib/domain';
 export const dynamic='force-dynamic';
 const json=(v:any,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 function error(e:any){return json({error:e.message==='AUTH_REQUIRED'?'Please sign in to your private workspace.':e.message},e.message==='AUTH_REQUIRED'?401:400);}
+const pageSize=50;
+type Activity={id:string;record_id:string;at:string;head?:string};
+async function activityPage(ownerId:string,record:string|null,before:string|null,legacy=false){
+ const args=[ownerId];
+ let filter='e.owner=?';
+ if(record){filter+=' AND e.record_id=?';args.push(record);}
+ if(before){
+  filter+=' AND (e.at,e.rowid)<(SELECT at,rowid FROM events WHERE owner=? AND id=?)';
+  args.push(ownerId,before);
+ }
+ // A record's clear boundary is insertion order, independent of event timestamps.
+ // Older open tabs expect activityHeads on the initial feed.
+ const head=legacy?', (SELECT id FROM events h WHERE h.owner=e.owner AND h.record_id=e.record_id ORDER BY h.rowid DESC LIMIT 1) AS head':'';
+ const {results}=await database().prepare(
+  `SELECT e.*${head} FROM events e WHERE ${filter} ORDER BY e.at DESC,e.rowid DESC LIMIT ?`
+ ).bind(...args,pageSize+1).all<Activity>();
+ const rows=results.slice(0,pageSize);
+ const activityHeads=legacy?Object.fromEntries(rows.map(row=>[row.record_id,row.head])):undefined;
+ if(legacy)for(const row of rows)delete row.head;
+ return {events:rows,activityHeads,next:results.length>pageSize?rows[pageSize-1].id:null};
+}
 export async function GET(req:Request){
  try{
   const u=await owner(req);
+  const params=new URL(req.url).searchParams,view=params.get('view');
   const scheduled=env.HUB_ARCHIVE_ON_SCHEDULE==='true';
-  if(!scheduled)await archiveStale(u.userId);
-  const [records,{results:events},{results:heads}]=await Promise.all([
-   allRecords(u.userId),
-   database().prepare('SELECT * FROM events WHERE owner=? ORDER BY at DESC, rowid DESC LIMIT 1500').bind(u.userId).all(),
-   // SQLite returns the id from the row supplying MAX(rowid) in each group.
-   database().prepare('SELECT record_id, id, MAX(rowid) FROM events WHERE owner=? GROUP BY record_id').bind(u.userId).all<{record_id:string,id:string}>()
-  ]);
-  const activityHeads=Object.fromEntries(heads.map(row=>[row.record_id,row.id]));
-  return json({records,events,activityHeads,user:{name:u.displayName,email:u.email,role:u.role,provider:'provider' in u?u.provider:'local'},archiveMode:scheduled?'scheduled':'on_access',integrations:{whatsappConfigured:!!((env as any).META_APP_SECRET||(env as any).WHATSAPP_APP_SECRET)&&!!(env as any).WHATSAPP_PHONE_NUMBER_ID}});
+  if(!scheduled&&view!=='history'&&view!=='alerts')await archiveStale(u.userId);
+
+  // Read the token BEFORE the payload. A concurrent commit can cause a
+  // redundant refresh but cannot label old data with the new revision.
+  const readRevision=async()=>{
+   const state=await database().prepare('SELECT revision FROM workspace_sync WHERE owner=?').bind(u.userId).first<{revision:number}>();
+   return encodeURIComponent(JSON.stringify([u.accountId,u.role,state?.revision??0]));
+  };
+  const revision=await readRevision();
+  const previous=req.headers.get('X-Workspace-Revision');
+  if(view==='history'){
+   const conflict=()=>json({error:'Workspace changed. Refresh and try again.'},409);
+   if(previous!==revision)return conflict();
+   const record=params.get('record'),before=params.get('before');
+   const head=record&&!before?await database().prepare(
+    'SELECT id FROM events WHERE owner=? AND record_id=? ORDER BY rowid DESC LIMIT 1'
+   ).bind(u.userId,record).first<{id:string}>():null;
+   const page=await activityPage(u.userId,record,before);
+   if(await readRevision()!==revision)return conflict();
+   return json({...page,head:head?.id??null});
+  }
+  if(previous===revision&&(view==='sync'||view==='alerts')){
+   return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
+  }
+  if(view==='alerts'){
+   const {results:alerts}=await database().prepare(
+    "SELECT id,status,json_extract(data,'$.name') AS name FROM records WHERE owner=? AND kind='notifications' AND status!='Read'"
+   ).bind(u.userId).all();
+   return json({revision,alerts});
+  }
+  const [records,page]=await Promise.all([allRecords(u.userId),activityPage(u.userId,null,null,!view)]);
+  return json({records,...page,revision,user:{name:u.displayName,email:u.email,role:u.role,provider:'provider' in u?u.provider:'local'},archiveMode:scheduled?'scheduled':'on_access',integrations:{whatsappConfigured:!!((env as any).META_APP_SECRET||(env as any).WHATSAPP_APP_SECRET)&&!!(env as any).WHATSAPP_PHONE_NUMBER_ID}});
  }catch(e){return error(e);}
 }
 function clean(data:any){if(!data||typeof data!=='object'||Array.isArray(data)||JSON.stringify(data).length>300000)throw new Error('Invalid record');for(const [k,v] of Object.entries(data)){if(['__proto__','prototype','constructor'].includes(k))throw new Error('Invalid field');if(typeof v==='string'&&v.length>12000)throw new Error('Text is too long');}return data;}

@@ -58,6 +58,8 @@
   "Recent activity": "Hoạt động gần đây",
   "All activity ↗": "Toàn bộ hoạt động ↗",
   "No recorded activity yet.": "Chưa có hoạt động nào được ghi nhận.",
+  "Workspace changed. Refresh and try again.": "Dữ liệu đã thay đổi. Hãy tải lại và thử lại.",
+  "Could not load activity.": "Không thể tải lịch sử hoạt động.",
   "See more": "Xem thêm",
   "Collapse": "Thu gọn",
   "Laundry": "Giặt sấy",
