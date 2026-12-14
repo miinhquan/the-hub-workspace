@@ -29,6 +29,13 @@
       "when": 1793739199558,
       "tag": "0003_flat_bromley",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797223396358,
+      "tag": "0004_workspace_sync",
+      "breakpoints": true
     }
   ]
 }
